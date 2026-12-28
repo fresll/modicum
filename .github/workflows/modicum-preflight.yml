@@ -1,0 +1,32 @@
+name: MODICUM cloud preflight
+'on':
+  push:
+    branches: [main]
+    paths:
+      - '.github/modicum-launch-approval.json'
+      - '.github/workflows/modicum-preflight.yml'
+permissions: {}
+concurrency:
+  group: modicum-cloud-preflight
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: ${{ github.event_name == 'push' && github.repository == 'fresll/modicum' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify the approved draft without deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/modicum_launch.py --mode preflight --artifact-dir "$RUNNER_TEMP/modicum-preflight-no-artifact"
+          test ! -e "$RUNNER_TEMP/modicum-preflight-no-artifact"
