@@ -1,0 +1,174 @@
+name: MODICUM cloud launch
+
+'on':
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preflight only, original placeholder, or approved final launch
+        type: choice
+        required: true
+        default: preflight
+        options:
+          - preflight
+          - placeholder
+          - publish
+  schedule:
+    # 00:00 Moscow = 21:00 UTC on 31 Dec 2026. Warm hosted runner first.
+    - cron: '50 20 31 12 *'
+    # Retries in case of scheduling/Pages delays; absolute year/window guard below.
+    - cron: '0,7,17,27,37,47,57 21-23 31 12 *'
+
+permissions: {}
+
+concurrency:
+  group: modicum-cloud-launch
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'fresll/modicum' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    outputs:
+      deploy: ${{ steps.stage.outputs.deploy }}
+      sha256: ${{ steps.stage.outputs.sha256 }}
+      bytes: ${{ steps.stage.outputs.bytes }}
+      mode: ${{ steps.stage.outputs.mode }}
+      commit: ${{ steps.stage.outputs.commit }}
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'publish' || inputs.operation }}
+    steps:
+      - name: Check absolute UTC launch window
+        id: window
+        shell: bash
+        run: |
+          set -euo pipefail
+          launch=$(date -u -d '2026-12-31T21:00:00Z' +%s)
+          early=$(date -u -d '2026-12-31T20:45:00Z' +%s)
+          deadline=$(date -u -d '2027-01-01T00:00:00Z' +%s)
+          now=$(date -u +%s)
+          case "$MODE" in
+            preflight)
+              ;;
+            placeholder)
+              if (( now >= launch )); then
+                echo 'Placeholder redeployment refused after launch time.' >&2
+                exit 1
+              fi
+              ;;
+            publish)
+              if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+                if (( now < early || now >= deadline )); then
+                  echo 'Outside the single authorized launch window; no action.'
+                  echo 'ready=false' >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                if (( now < launch )); then
+                  echo 'Cloud runner warmed; waiting until the authorized time.'
+                  sleep "$((launch-now))"
+                fi
+              fi
+              now=$(date -u +%s)
+              if (( now < launch || now >= deadline )); then
+                echo 'Publication refused outside authorized UTC window.' >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo 'Unknown mode; blocked.' >&2
+              exit 1
+              ;;
+          esac
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+      # Do not check out at prewarm time: obtain the latest main after the wait.
+      - name: Check out fresh main
+        if: steps.window.outputs.ready == 'true'
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Verify the private draft and prepare only authorized content
+        if: steps.window.outputs.ready == 'true'
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/modicum_launch.py \
+            --mode "$MODE" --artifact-dir "$RUNNER_TEMP/modicum-site"
+
+      # Never upload anything from preflight. The isolated folder has only index.html.
+      - name: Upload Pages artifact
+        if: steps.stage.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/modicum-site
+          retention-days: 1
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Recheck the authorized deployment window
+        env:
+          MODE: ${{ needs.build.outputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          launch=$(date -u -d '2026-12-31T21:00:00Z' +%s)
+          deadline=$(date -u -d '2027-01-01T00:00:00Z' +%s)
+          now=$(date -u +%s)
+          case "$MODE" in
+            placeholder) (( now < launch )) ;;
+            publish) (( now >= launch && now < deadline )) ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Deploy exact Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Verify exact public bytes over HTTPS
+        env:
+          EXPECTED_SHA: ${{ needs.build.outputs.sha256 }}
+          EXPECTED_BYTES: ${{ needs.build.outputs.bytes }}
+          MODE: ${{ needs.build.outputs.mode }}
+          COMMIT_SHA: ${{ needs.build.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ || ! "$EXPECTED_BYTES" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Missing validated SHA or byte count.' >&2
+            exit 1
+          fi
+          tmp=$(mktemp)
+          trap 'rm -f -- "$tmp"' EXIT
+          for i in {1..18}; do
+            if curl --fail --silent --location --compressed \
+              --proto '=https' --proto-redir '=https' \
+              --connect-timeout 5 --max-time 15 --max-filesize "$((EXPECTED_BYTES+1024))" \
+              --header 'Cache-Control: no-cache' \
+              "https://modicum.mazunin.science/?verify=${GITHUB_RUN_ID}-${i}" -o "$tmp"; then
+              actual_sha=$(sha256sum "$tmp" | cut -d' ' -f1)
+              actual_bytes=$(wc -c < "$tmp" | tr -d '[:space:]')
+              if [[ "$actual_sha" == "$EXPECTED_SHA" && "$actual_bytes" == "$EXPECTED_BYTES" ]]; then
+                echo "MODICUM $MODE verified over HTTPS; commit $COMMIT_SHA; SHA-256 $EXPECTED_SHA"
+                exit 0
+              fi
+            fi
+            sleep 10
+          done
+          echo 'Pages deploy response succeeded, but exact HTTPS bytes not yet verified (DNS/TLS/CDN or deployment delay).' >&2
+          exit 1
