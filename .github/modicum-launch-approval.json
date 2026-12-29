@@ -1,9 +1,9 @@
 {
   "approved": true,
   "tag": "modicum-launch-2027-01-01",
-  "asset_name": "MODICUM_FINAL.html",
-  "sha256": "3179d38ab3721cccee0911167b867ed8ad91202fcdd406be5a9f25ef7b80b5bb",
-  "bytes": 154567,
+  "asset_name": "MODICUM_v18.html",
+  "sha256": "ff5447a2983cc6dda593e62fe768dd377a6618eb7efb8c483b6ab55efef47605",
+  "bytes": 161004,
   "release_id": 500993517,
-  "asset_id": 960111346
+  "asset_id": 963895935
 }
