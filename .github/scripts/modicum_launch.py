@@ -30,7 +30,7 @@ API_VERSION = "2022-11-28"
 DRAFT_TAG = "modicum-launch-2027-01-01"
 PREFLIGHT_ASSET = "preflight.txt"
 PREFLIGHT_BYTES = b"MODICUM cloud launch preflight\n"
-FINAL_ASSET = "MODICUM_v18.html"
+FINAL_ASSET = "MODICUM_v20.html"
 APPROVAL_FILE = Path(".github/modicum-launch-approval.json")
 PLACEHOLDER_BLOB = "7a13e4beb71a4fec486875689bf8d3864b03c208"
 LAUNCH = dt.datetime(2026, 12, 31, 21, 0, tzinfo=dt.timezone.utc)
